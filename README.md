@@ -127,3 +127,7 @@ URLに `?test` を付けると（例：`http://localhost:8765/?test#send:合言�
 - 公開MQTTブローカー：[EMQX](https://www.emqx.com/en/mqtt/public-mqtt5-broker)、[HiveMQ](https://www.hivemq.com/mqtt/public-mqtt-broker/)、[Eclipse Mosquitto](https://test.mosquitto.org/)。どれも試験用の無料サービスなので、止まっていることがあります。3か所のどれか1つが動いていれば接続できます
 
 QRコードは株式会社デンソーウェーブの登録商標です。
+
+## ライセンス
+
+[MIT License](LICENSE) です。`vendor/qrcode.js` は、元のライブラリのMIT Licenseに従います（ファイルの先頭に記載があります）。

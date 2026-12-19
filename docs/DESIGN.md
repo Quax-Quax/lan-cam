@@ -14,6 +14,7 @@
 | ファイル | 内容 |
 |---|---|
 | `README.md` | 使い方（公開向け） |
+| `LICENSE` | MIT License |
 | `docs/DESIGN.md` | この設計資料 |
 | `index.html` | 画面の骨組み（準備シート・役割選択・カメラとモニターの3画面）とContent-Security-Policy |
 | `style.css` | 画面のスタイル |
