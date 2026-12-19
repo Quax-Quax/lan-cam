@@ -1,0 +1,143 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="referrer" content="no-referrer">
+<meta name="format-detection" content="telephone=no">
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; media-src 'self' blob: mediastream:; connect-src wss://broker.emqx.io:8084 wss://broker.hivemq.com:8884 wss://test.mosquitto.org:8081; object-src 'none'; base-uri 'none'; form-action 'none'">
+<title>LAN Cam</title>
+<link rel="stylesheet" href="style.css">
+<script src="vendor/qrcode.js"></script>
+<script type="module" src="app.js"></script>
+</head>
+<body>
+
+<!-- 合言葉が無いとき：準備シート（QRコードの作成と印刷） -->
+<main id="setup" class="sheet hidden">
+  <header class="sheet-head">
+    <h1>LAN Cam 準備シート</h1>
+    <p class="sheet-meta">合言葉ID <strong id="setup-id" class="pass-id"></strong>　作成日 <span id="setup-date"></span></p>
+  </header>
+
+  <section class="prep">
+    <h2>使う前に（両方の端末）</h2>
+    <ul class="checks">
+      <li>同じWi-Fiにつなぐ（インターネットにつながるもの）</li>
+      <li>「設定 &gt; 画面表示と明るさ &gt; 自動ロック」を「なし」にする</li>
+      <li>電源につなぎ、低電力モードをオフにする</li>
+    </ul>
+  </section>
+
+  <div class="qr-pair">
+    <section class="qr-card">
+      <h2><span class="num">1</span>カメラにする端末（iPhone）</h2>
+      <div class="qr" id="qr-send"></div>
+      <ol class="steps">
+        <li>標準のカメラアプリで、このQRコードを読み取る</li>
+        <li>カメラの使用を「許可」する</li>
+        <li>撮りたい方向に向けて置く</li>
+      </ol>
+      <p class="url" id="url-send"></p>
+    </section>
+    <section class="qr-card">
+      <h2><span class="num">2</span>モニターにする端末（iPad）</h2>
+      <div class="qr" id="qr-recv"></div>
+      <ol class="steps">
+        <li>標準のカメラアプリで、このQRコードを読み取る</li>
+        <li>画面にボタンが出たら押す（画面が消えないようにするため）</li>
+        <li>映像が出て、上に「受信中」と出れば完了</li>
+      </ol>
+      <p class="url" id="url-recv"></p>
+    </section>
+  </div>
+
+  <section class="trouble">
+    <h2>困ったとき</h2>
+    <table>
+      <tr><th>画面の表示・症状</th><th>確かめること</th></tr>
+      <tr><td>「カメラを探しています」「モニターを待っています」のまま</td><td>2台の画面の合言葉IDが同じか。2台が同じWi-Fiにつながっているか</td></tr>
+      <tr><td>「ネットに接続できません」</td><td>Wi-Fiがインターネットにつながっているか（接続の準備にだけ使います）</td></tr>
+      <tr><td>画面が消える</td><td>自動ロックが「なし」か。低電力モードがオフか</td></tr>
+      <tr><td>赤い表示が出る</td><td>表示に書かれたことを確かめる。直らなければ、両方の端末でページを開き直す</td></tr>
+      <tr><td>遅れを確かめたい</td><td>どちらかの画面で［テスト］を押す。遅延が1秒未満なら合格</td></tr>
+    </table>
+  </section>
+
+  <section class="spare">
+    <h2>予備：どちらの端末でも使えるQRコード</h2>
+    <div class="spare-row">
+      <div class="qr small" id="qr-any"></div>
+      <p>読み取ると、「カメラ」か「モニター」を選ぶ画面が開きます。</p>
+    </div>
+  </section>
+
+  <div class="sheet-actions noprint">
+    <button id="btn-print" type="button" class="primary">印刷する</button>
+    <button id="btn-new" type="button">新しい合言葉にする</button>
+  </div>
+  <p class="sheet-note noprint">このページはQRコードを作るだけで、外部とは通信しません。「新しい合言葉にする」を押すと、前に印刷したQRコードは使えなくなります。</p>
+</main>
+
+<!-- 合言葉だけのとき：役割を選ぶ画面 -->
+<main id="choose" class="choose hidden">
+  <h1>この端末をどちらにしますか？</h1>
+  <p class="choose-meta">合言葉ID <strong id="choose-id" class="pass-id"></strong></p>
+  <div class="role-buttons">
+    <button id="btn-send" type="button" class="role-btn">
+      <span class="role-name">カメラ</span>
+      <span class="role-desc">この端末で撮影して、映像を送る</span>
+    </button>
+    <button id="btn-recv" type="button" class="role-btn">
+      <span class="role-name">モニター</span>
+      <span class="role-desc">この端末で、映像を見る</span>
+    </button>
+  </div>
+</main>
+
+<!-- カメラ・モニターの画面 -->
+<div id="stage" class="hidden">
+  <video id="remote" autoplay muted playsinline></video>
+  <video id="preview" autoplay muted playsinline></video>
+
+  <div id="idle" class="hidden">
+    <p class="idle-main">カメラとして使用中</p>
+    <p>この画面を閉じないでください</p>
+    <p class="idle-hint">画面をタップすると、映像を15秒表示します</p>
+  </div>
+
+  <div id="top">
+    <header id="bar" role="status" aria-live="polite">
+      <div class="bar-main">
+        <span id="bar-role" class="role-tag"></span>
+        <span id="bar-icon" aria-hidden="true"></span>
+        <span id="bar-title"></span>
+      </div>
+      <div id="bar-sub"></div>
+    </header>
+    <div id="testband" class="hidden">テスト中：カメラの映像は送っていません</div>
+  </div>
+
+  <div id="action" class="hidden">
+    <button id="action-btn" type="button"></button>
+    <p id="action-note"></p>
+  </div>
+
+  <div id="bottom">
+    <pre id="details" class="hidden"></pre>
+    <section id="testcard" class="hidden" aria-live="polite">
+      <div class="tc-label">遅延</div>
+      <div id="tc-value"></div>
+      <div id="tc-verdict"></div>
+      <div id="tc-note"></div>
+    </section>
+    <footer id="bottombar">
+      <button id="btn-test" type="button" disabled>テスト</button>
+      <span id="bar-id"><small>合言葉ID</small><strong id="bar-id-val" class="pass-id"></strong></span>
+      <button id="btn-details" type="button">詳細</button>
+    </footer>
+  </div>
+</div>
+
+</body>
+</html>
