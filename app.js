@@ -10,6 +10,10 @@ const LIMIT = { latencyMs: 1000, fpsWarn: 12, fpsBad: 8, lossWarnPct: 2, rttWarn
 const NO_NET_AFTER_MS = 8000; // ブローカーに1つも繋がらない状態がこれだけ続いたら「ネットに接続できません」
 const EXPAND_MS = 5000;       // モニターの状態バーを大きく出しておく時間
 const PREVIEW_MS = 15000;     // カメラでタップしたときにプレビューを出す時間
+const SHOW_WARNING_MS = 60000; // 時刻のずれ・別のカメラの警告を出しておく時間
+const OFFER_TIMEOUT_MS = 15000; // offer を送ってから接続できるまでの制限時間
+const SWITCH_DELAY_MS = 500;   // 別の受信側に切り替えるとき、bye を送ってから切断するまでの時間
+const RETRY_AFTER_CLOSE_MS = 2000; // 受信側が、切断されてから hello を送り直すまでの時間
 // 開発用：カメラの代わりにダミー映像を使い、接続したらすぐテストを始める
 const DEV = new URLSearchParams(location.search).has('test');
 const $ = (id) => document.getElementById(id);
@@ -144,7 +148,11 @@ const view = {
   expandUntil: 0,       // この時刻までは状態バーを大きく出す
   detailsOpen: false,
   testReady: false,     // DataChannelが開いていてテストボタンを押せる
-  level: 0,
+  insecure: false,      // HTTPSでないなど、カメラや暗号化を使えないページで開かれた
+  noLan: false,         // LAN内のアドレスの候補が1つも無い
+  skewAt: 0,            // 時刻のずれで捨てたメッセージが最後に届いた時刻
+  otherCamAt: 0,        // 同じ合言葉の別のカメラを最後に見かけた時刻
+  okSince: 0,           // 正常が続いている始まりの時刻（0なら正常でない）
   details: {},
   onAction: null,       // 中央のボタンを押したときの処理（役割ごとに設定）
   queued: false,
@@ -170,6 +178,13 @@ const view = {
   bar() {
     const isCam = this.role === 'send';
     const idHint = this.id ? '2台の合言葉ID（' + this.id + '）が同じか確かめてください。' : '';
+    const now = Date.now();
+    if (this.insecure) {
+      return { tone: 'bad', icon: '■', title: 'https:// で開き直してください', sub: 'このページはHTTPSでないと、カメラと暗号化を使えません' };
+    }
+    if (this.noLan) {
+      return { tone: 'bad', icon: '■', title: 'このWi-Fiでは使えません', sub: 'LAN内のアドレス（192.168.x.x など）がありません。別のWi-Fiを使ってください' };
+    }
     if (this.camError) {
       return { tone: 'bad', icon: '■', title: 'カメラを使えません', sub: '「設定 > Safari > カメラ」を「許可」にして、ページを開き直してください（' + this.camError + '）' };
     }
@@ -178,6 +193,8 @@ const view = {
     }
     if (this.phase !== 'connected') {
       if (this.phase === 'disconnected') return { tone: 'warn', icon: '▲', title: '接続が途切れています', sub: '自動で繋ぎ直します。続くときは、カメラの画面が開いたままか確かめてください' };
+      if (now - this.skewAt < SHOW_WARNING_MS) return { tone: 'warn', icon: '▲', title: '端末の時刻がずれています', sub: '「設定 > 一般 > 日付と時刻」で「自動設定」をオンにしてください' };
+      if (now - this.otherCamAt < SHOW_WARNING_MS) return { tone: 'warn', icon: '▲', title: '別のカメラが同じ合言葉で動いています', sub: '使わない方のカメラで、ページを閉じてください' };
       if (this.phase === 'connecting') return { tone: 'busy', icon: '○', title: '接続しています…', sub: '' };
       if (this.netUp === 0) {
         if (Date.now() - this.startedAt > NO_NET_AFTER_MS) {
@@ -190,11 +207,13 @@ const view = {
         : { tone: 'idle', icon: '○', title: 'カメラを探しています', sub: 'カメラにする端末でQRコードを読み取ってください。' + idHint };
     }
     const j = judge();
-    this.level = j.level;
     if (j.level === 2) {
       const r = j.reasons[0];
       const t = BAD_TEXT[r.key] || { title: r.text, action: '' };
       return { tone: 'bad', icon: '■', title: t.title, sub: t.action };
+    }
+    if (now - this.otherCamAt < SHOW_WARNING_MS) {
+      return { tone: 'warn', icon: '▲', title: '別のカメラが同じ合言葉で動いています', sub: '使わない方のカメラで、ページを閉じてください' };
     }
     if (j.level === 1) {
       const onlyNoLat = j.reasons.length === 1 && j.reasons[0].key === 'nolat';
@@ -286,10 +305,16 @@ const view = {
   },
 };
 
+// 開始できたら true を返す。HTTPSでないページではカメラと暗号化を使えないので止める
 function startStage(role, pass) {
   view.role = role;
   document.body.classList.add('running');
   $('stage').classList.remove('hidden');
+  if (!canRun(role)) {
+    view.insecure = true;
+    view.update();
+    return false;
+  }
   passId(pass).then((id) => { view.id = id; view.update(); });
   setTimeout(() => view.update(), NO_NET_AFTER_MS + 100);
   $('btn-details').addEventListener('click', (e) => {
@@ -307,6 +332,20 @@ function startStage(role, pass) {
   // 詳細を開いている間は、1秒ごとに描き直して値を新しくする
   setInterval(() => { if (view.detailsOpen) view.update(); }, 1000);
   view.update();
+  return true;
+}
+
+function canRun(role) {
+  if (!window.isSecureContext || !window.crypto || !crypto.subtle) return false;
+  if (role === 'send' && !(navigator.mediaDevices && navigator.mediaDevices.getUserMedia)) return false;
+  return true;
+}
+
+// 時刻のずれで捨てたメッセージがあったとき（docs/DESIGN.md「シグナリング」）
+function onSkew() {
+  view.skewAt = Date.now();
+  view.update();
+  setTimeout(() => view.update(), SHOW_WARNING_MS + 50);
 }
 
 // ---------------------------------------------------------------- 消灯防止
@@ -378,14 +417,12 @@ const keepAwake = {
     await this.playVideo();
   },
 
-  // タップの処理の中で同期的に呼ぶ（再生の許可はタップの直後にしか得られないため）
+  // タップの処理の中で同期的に呼ぶ（再生の許可はタップの直後にしか得られないため）。
+  // Wake Lock の結果を待つとユーザー操作の扱いを失うので、動画の再生を先に始める
   onTap() {
     if (!this.needsTap) return;
-    if (this.hasWakeLock()) {
-      this.requestLock().then((ok) => { if (!ok) this.playVideo(); });
-    } else {
-      this.playVideo();
-    }
+    this.playVideo();
+    if (this.hasWakeLock()) this.requestLock();
   },
 
   refresh() {
@@ -419,6 +456,11 @@ function filterSdp(sdp) {
   let out = lines.join('\r\n');
   if (!/\r\n$/.test(out)) out += '\r\n';
   return out;
+}
+
+// SDPに残っている候補の数。0なら、このWi-FiにはLAN内のアドレスが無い
+function countCandidates(sdp) {
+  return sdp.split(/\r?\n/).filter((line) => line.indexOf('a=candidate:') === 0).length;
 }
 
 function waitGathering(pc, ms) {
@@ -551,7 +593,13 @@ async function readStats(pc, type, prev) {
   if (pair) {
     const l = byId[pair.localCandidateId], r = byId[pair.remoteCandidateId];
     out.route = describeCandidate(l) + ' ⇄ ' + describeCandidate(r);
-    const ok = (c) => !c || !c.candidateType || c.candidateType === 'host' || c.candidateType === 'prflx';
+    // 候補の種類が host・prflx で、アドレスが分かるときは LAN 内のアドレスであること
+    const ok = (c) => {
+      if (!c) return true;
+      if (c.candidateType && c.candidateType !== 'host' && c.candidateType !== 'prflx') return false;
+      const addr = c.address || c.ip;
+      return !addr || isLanAddress(addr);
+    };
     out.lanOk = ok(l) && ok(r);
   }
   return out;
@@ -676,7 +724,7 @@ async function getCamera() {
 // ---------------------------------------------------------------- カメラ（送信側）
 
 async function runSender(pass) {
-  startStage('send', pass);
+  if (!startStage('send', pass)) return;
   $('remote').classList.add('hidden');
   const preview = $('preview');
 
@@ -691,6 +739,9 @@ async function runSender(pass) {
   let previewTimer = null;
   let statsPrev = null;
   let testSrc = null;
+  let reopening = null;   // カメラを取り直している途中の Promise（重ねて取り直さないため）
+  let switchToken = null; // 別の受信側への切り替えを待っている間の印
+  let offerTimer = null;
 
   function isConnected() {
     return !!pc && pc.connectionState === 'connected';
@@ -731,25 +782,35 @@ async function runSender(pass) {
   }
 
   async function openCamera() {
-    stream = await getCamera();
+    const next = await getCamera();
+    if (stream && stream !== next) stream.getTracks().forEach((t) => t.stop());
+    stream = next;
     track = stream.getVideoTracks()[0];
     track.addEventListener('ended', () => {
       if (document.visibilityState === 'visible') setTimeout(reopenCamera, 1000);
     });
+    view.camError = null;
     describeTrack();
+    view.update();
   }
 
-  // 画面が裏に回るなどでカメラが止まったときに、取り直して差し替える
-  async function reopenCamera() {
-    if (track && track.readyState === 'live') return;
-    try {
-      await openCamera();
-      if (rtpSender && !shared.test) await rtpSender.replaceTrack(track);
-      refreshPreviewSource();
-    } catch (e) {
-      view.camError = e && e.name;
-      view.update();
-    }
+  // 画面が裏に回るなどでカメラが止まったときに、取り直して差し替える。取り直しは重ねない
+  function reopenCamera() {
+    if (track && track.readyState === 'live') return Promise.resolve();
+    if (reopening) return reopening;
+    reopening = (async () => {
+      try {
+        await openCamera();
+        if (rtpSender && !shared.test) await rtpSender.replaceTrack(track);
+        refreshPreviewSource();
+      } catch (e) {
+        view.camError = (e && e.name) || 'エラー';
+        view.update();
+      } finally {
+        reopening = null;
+      }
+    })();
+    return reopening;
   }
 
   // テストの開始・終了。fromPeer が true なら相手から届いた指示なので送り返さない
@@ -786,14 +847,20 @@ async function runSender(pass) {
     view.detail('signal', 'シグナリング：' + up + '/' + total);
     if (up > lastUp) signal.send({ t: 'ready' }).catch(() => {});
     lastUp = up;
-  });
+  }, onSkew);
 
   function onSignal(m) {
     if (m.t === 'hello') {
       onHello(m.from);
+    } else if (m.t === 'ready' || m.t === 'offer') {
+      // 自分以外のカメラが同じ合言葉で動いている（自分が送ったものは Signal が捨てている）
+      view.otherCamAt = Date.now();
+      view.update();
+      setTimeout(() => view.update(), SHOW_WARNING_MS + 50);
     } else if (m.t === 'answer' && m.to === signal.me && m.sid === sid && m.from === viewer && pc) {
-      pc.setRemoteDescription({ type: 'answer', sdp: filterSdp(m.sdp) }).catch((e) => {
-        view.detail('peer', '応答を処理できません：' + e.message);
+      const p = pc;
+      p.setRemoteDescription({ type: 'answer', sdp: filterSdp(m.sdp) }).catch((e) => {
+        if (p === pc) view.detail('peer', '応答を処理できません：' + e.message);
       });
     }
   }
@@ -809,7 +876,9 @@ async function runSender(pass) {
     }
   }
 
+  // 受信側の closePc と違い、テストの状態は残す。次に繋がった受信側へ、送信側が今の状態を伝えるため
   function closePc() {
+    clearTimeout(offerTimer);
     if (pc) {
       try { pc.close(); } catch (e) { /* 何もしない */ }
     }
@@ -827,9 +896,21 @@ async function runSender(pass) {
   function onHello(from) {
     // 同じ受信側からの hello は、接続を作ってから10秒以内なら無視する
     if (from === viewer && pc && Date.now() - pcBorn < 10000 && pc.connectionState !== 'failed') return;
-    if (viewer && viewer !== from) signal.send({ t: 'bye', to: viewer }).catch(() => {});
+    const old = viewer;
     viewer = from;
-    makeOffer().catch((e) => view.detail('peer', '接続を準備できません：' + e.message));
+    if (old && old !== from) {
+      // 前の受信側に bye を送る。DataChannel の方がLAN内で先に届くので、切断より先に着く
+      if (ctl) ctl.send({ t: 'bye' });
+      signal.send({ t: 'bye', to: old }).catch(() => {});
+    }
+    if (old && old !== from && pc) {
+      const token = {};
+      switchToken = token;
+      setTimeout(() => { if (switchToken === token) { switchToken = null; makeOffer(); } }, SWITCH_DELAY_MS);
+      return;
+    }
+    if (switchToken) return; // 切り替えの待ち時間が終われば、今の viewer に offer を送る
+    makeOffer();
   }
 
   async function makeOffer() {
@@ -860,17 +941,41 @@ async function runSender(pass) {
     ctl = c;
     p.addEventListener('connectionstatechange', () => { if (p === pc) onPcState(p); });
     view.detail('peer', 'モニターが見つかりました。接続を準備しています');
-    const offer = await p.createOffer();
-    await p.setLocalDescription(offer);
-    await waitGathering(p, 3000);
-    if (p !== pc) return;
-    await signal.send({ t: 'offer', to: viewer, sid: mySid, sdp: filterSdp(p.localDescription.sdp) });
+    try {
+      // 途中で次の接続が始まったら（p !== pc）、古い接続の処理は結果を出さずに終える
+      const offer = await p.createOffer();
+      if (p !== pc) return;
+      await p.setLocalDescription(offer);
+      if (p !== pc) return;
+      await waitGathering(p, 3000);
+      if (p !== pc) return;
+      const sdp = filterSdp(p.localDescription.sdp);
+      view.noLan = countCandidates(sdp) === 0;
+      if (view.noLan) {
+        view.detail('peer', 'LAN内のアドレスの候補がありません');
+        closePc();
+        return;
+      }
+      await signal.send({ t: 'offer', to: viewer, sid: mySid, sdp: sdp });
+      if (p !== pc) return;
+      // 応答が無い、または繋がらないときは待機に戻る
+      offerTimer = setTimeout(() => {
+        if (p === pc && p.connectionState !== 'connected') {
+          view.detail('peer', '接続できませんでした。待機に戻ります');
+          closePc();
+          setPreview(true);
+        }
+      }, OFFER_TIMEOUT_MS);
+    } catch (e) {
+      if (p === pc) view.detail('peer', '接続を準備できません：' + e.message);
+    }
   }
 
   async function onPcState(p) {
     const s = p.connectionState;
     view.detail('peer', s);
     if (s === 'connected') {
+      clearTimeout(offerTimer);
       view.phase = 'connected';
       view.expand(PREVIEW_MS);
       setPreview(true, PREVIEW_MS);
@@ -919,7 +1024,16 @@ async function runSender(pass) {
   setInterval(async () => {
     if (!isConnected()) return;
     try {
-      const r = await readStats(pc, 'outbound-rtp', statsPrev);
+      const p = pc;
+      const r = await readStats(p, 'outbound-rtp', statsPrev);
+      if (p !== pc) return;
+      if (r.lanOk === false) {
+        // LANの外を通る経路で繋がった。映像を送らないよう、すぐ切断する
+        view.detail('peer', 'LANの外を通る経路だったので切断しました：' + r.route);
+        closePc();
+        setPreview(true);
+        return;
+      }
       statsPrev = r;
       shared.send = { w: r.w, h: r.h, fps: r.fps, kbps: r.kbps, route: r.route, lanOk: r.lanOk };
       if (ctl) ctl.send({ t: 'stats', side: 'send', data: shared.send });
@@ -935,7 +1049,7 @@ async function runSender(pass) {
 // ---------------------------------------------------------------- モニター（受信側）
 
 async function runReceiver(pass) {
-  startStage('recv', pass);
+  if (!startStage('recv', pass)) return;
   $('preview').classList.add('hidden');
   const video = $('remote');
   video.muted = true;
@@ -951,6 +1065,9 @@ async function runReceiver(pass) {
   let clockSamples = []; // ping の結果：{ rtt, offset }
   let latSamples = [];
   let clockTimer = null;
+  let lastBarAt = 0;      // 映像の帯を最後に読めた時刻
+  let helloHoldUntil = 0; // 切断された直後は、bye が届くのを待つため hello を送らない
+  let retryTimer = null;
   const readBar = makeBarReader(video);
 
   keepAwake.enable();
@@ -959,7 +1076,7 @@ async function runReceiver(pass) {
     view.netUp = up;
     view.detail('signal', 'シグナリング：' + up + '/' + total);
     if (up > 0) sayHello(false);
-  });
+  }, onSkew);
 
   view.onAction = () => {
     if (view.kicked) {
@@ -1012,6 +1129,9 @@ async function runReceiver(pass) {
 
   function sayHello(force) {
     if (view.kicked || connected()) return;
+    // 途切れている間は hello を送らず、ICE が自分で戻るのを待つ（8秒たてば discTimer が送る）
+    if (pc && view.phase === 'disconnected') return;
+    if (Date.now() < helloHoldUntil) return;
     if (!force && pc && Date.now() - answeredAt < 10000 && pc.connectionState !== 'failed') return;
     if (Date.now() - lastHello < 1000) return;
     if (signal.upCount() === 0) return;
@@ -1021,17 +1141,24 @@ async function runReceiver(pass) {
 
   function onSignal(m) {
     if (m.t === 'ready') {
-      if (connected() && m.from === senderId) return;
+      // 繋がっている間は、どのカメラの ready も無視する（同じ合言葉のカメラが2台あっても奪い合わないため）
+      if (connected()) return;
       if (pc && m.from !== senderId) closePc(); // 送信側が開き直された
       sayHello(true);
     } else if (m.t === 'offer' && m.to === signal.me) {
-      handleOffer(m).catch((e) => view.detail('peer', '接続を準備できません：' + e.message));
+      handleOffer(m);
     } else if (m.t === 'bye' && m.to === signal.me) {
-      closePc();
-      view.kicked = true;
-      video.srcObject = null;
-      view.update();
+      onBye();
     }
+  }
+
+  // 別の端末がモニターになった。自動では繋ぎ直さない
+  function onBye() {
+    clearTimeout(retryTimer);
+    closePc();
+    view.kicked = true;
+    video.srcObject = null;
+    view.update();
   }
 
   // テストの開始・終了。fromPeer が true なら相手から届いた指示なので送り返さない
@@ -1045,6 +1172,7 @@ async function runReceiver(pass) {
     if (on) {
       // 端末の時刻を10ms単位で表示する
       clockTimer = setInterval(() => { $('tc-note').textContent = 'この端末の時刻 ' + clockText(new Date()); }, 40);
+      lastBarAt = Date.now();
     } else {
       $('tc-note').textContent = '';
     }
@@ -1062,6 +1190,8 @@ async function runReceiver(pass) {
     } else if (m.t === 'stats' && m.side === 'send') {
       shared.send = m.data;
       view.update();
+    } else if (m.t === 'bye') {
+      onBye();
     }
   }
 
@@ -1086,13 +1216,28 @@ async function runReceiver(pass) {
       playVideo();
     });
     p.addEventListener('connectionstatechange', () => { if (p === pc) onPcState(p); });
-    await p.setRemoteDescription({ type: 'offer', sdp: filterSdp(m.sdp) });
-    p.getTransceivers().forEach(preferH264);
-    const answer = await p.createAnswer();
-    await p.setLocalDescription(answer);
-    await waitGathering(p, 3000);
-    if (p !== pc) return;
-    await signal.send({ t: 'answer', to: m.from, sid: m.sid, sdp: filterSdp(p.localDescription.sdp) });
+    try {
+      // 途中で次の接続が始まったら（p !== pc）、古い接続の処理は結果を出さずに終える
+      await p.setRemoteDescription({ type: 'offer', sdp: filterSdp(m.sdp) });
+      if (p !== pc) return;
+      p.getTransceivers().forEach(preferH264);
+      const answer = await p.createAnswer();
+      if (p !== pc) return;
+      await p.setLocalDescription(answer);
+      if (p !== pc) return;
+      await waitGathering(p, 3000);
+      if (p !== pc) return;
+      const sdp = filterSdp(p.localDescription.sdp);
+      view.noLan = countCandidates(sdp) === 0;
+      if (view.noLan) {
+        view.detail('peer', 'LAN内のアドレスの候補がありません');
+        closePc();
+        return;
+      }
+      await signal.send({ t: 'answer', to: m.from, sid: m.sid, sdp: sdp });
+    } catch (e) {
+      if (p === pc) view.detail('peer', '接続を準備できません：' + e.message);
+    }
   }
 
   function onPcState(p) {
@@ -1112,8 +1257,11 @@ async function runReceiver(pass) {
         }
       }, 8000);
     } else if (s === 'failed' || s === 'closed') {
+      // 別の端末への切り替えで切られた場合は、少し遅れて bye が届く。それを待ってから hello を送る
       closePc();
-      sayHello(true);
+      helloHoldUntil = Date.now() + RETRY_AFTER_CLOSE_MS;
+      clearTimeout(retryTimer);
+      retryTimer = setTimeout(() => sayHello(true), RETRY_AFTER_CLOSE_MS + 10);
     } else {
       view.phase = 'connecting';
     }
@@ -1147,9 +1295,13 @@ async function runReceiver(pass) {
     if (!connected() || !pc) return;
     if (ctl) ctl.send({ t: 'ping', t0: Date.now() });
     try {
-      const r = await readStats(pc, 'inbound-rtp', statsPrev);
+      const p = pc;
+      const r = await readStats(p, 'inbound-rtp', statsPrev);
+      if (p !== pc) return;
       statsPrev = r;
-      stallSec = r.kbps === 0 ? stallSec + 1 : 0;
+      // 映像の統計がまだ無い（映像が一度も届いていない）ときも、届いていないと数える
+      const noRtp = r.raw.ts == null;
+      stallSec = r.kbps === 0 || noRtp ? stallSec + 1 : 0;
       const st = myStats();
       st.w = r.w; st.h = r.h; st.fps = r.fps; st.kbps = r.kbps;
       st.lossPct = r.lossPct != null ? r.lossPct : null;
@@ -1167,15 +1319,23 @@ async function runReceiver(pass) {
   // テスト中：0.5秒ごとに映像の帯を読み、遅延を計算する（docs/DESIGN.md「遅延の計算」）
   setInterval(() => {
     if (!shared.test || !connected()) return;
+    const now = Date.now();
+    // 帯を読めない状態が2秒続いたら、遅延の表示を消して「読み取れません」に戻す
+    if (now - lastBarAt > 2000 && latSamples.length) {
+      latSamples = [];
+      myStats().latency = null;
+      view.update();
+    }
     let v = null;
     try { v = readBar(); } catch (e) { v = null; }
     if (v == null) return;
     const best = bestClock();
-    const offset = best ? best.offset : 0;
-    let d = (Date.now() + offset - v) % TIME_MOD;
+    if (!best) return; // 時計の差をまだ測れていない
+    let d = (now + best.offset - v) % TIME_MOD;
     if (d > TIME_MOD / 2) d -= TIME_MOD;
     if (d < -TIME_MOD / 2) d += TIME_MOD;
-    if (Math.abs(d) > 60000) return; // 読み違い
+    if (d < 0 || d > 60000) return; // 読み違い
+    lastBarAt = now;
     latSamples.push(d);
     if (latSamples.length > 9) latSamples.shift();
     const sorted = latSamples.slice().sort((a, b) => a - b);
