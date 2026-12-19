@@ -31,8 +31,9 @@
 
   <div class="qr-pair">
     <section class="qr-card">
-      <h2><span class="num">1</span>カメラにする端末（iPhone）</h2>
+      <h2><span class="num">1</span>カメラにする端末</h2>
       <div class="qr" id="qr-send"></div>
+      <button id="btn-be-send" type="button" class="primary be-role noprint">カメラになる</button>
       <ol class="steps">
         <li>標準のカメラアプリで、このQRコードを読み取る</li>
         <li>カメラの使用を「許可」する</li>
@@ -41,8 +42,9 @@
       <p class="url" id="url-send"></p>
     </section>
     <section class="qr-card">
-      <h2><span class="num">2</span>モニターにする端末（iPad）</h2>
+      <h2><span class="num">2</span>モニターにする端末</h2>
       <div class="qr" id="qr-recv"></div>
+      <button id="btn-be-recv" type="button" class="primary be-role noprint">モニターになる</button>
       <ol class="steps">
         <li>標準のカメラアプリで、このQRコードを読み取る</li>
         <li>画面にボタンが出たら押す（画面が消えないようにするため）</li>
@@ -125,10 +127,10 @@
 
   <div id="bottom">
     <pre id="details" class="hidden"></pre>
-    <section id="testcard" class="hidden" aria-live="polite">
+    <section id="testcard" class="hidden">
       <div class="tc-label">遅延</div>
       <div id="tc-value"></div>
-      <div id="tc-verdict"></div>
+      <div id="tc-verdict" aria-live="polite"></div>
       <div id="tc-note"></div>
     </section>
     <footer id="bottombar">

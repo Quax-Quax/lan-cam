@@ -4,7 +4,7 @@
   --ok: #1b6e2a;      /* 正常 */
   --warn: #f2c200;    /* 注意（黒い文字と組み合わせる） */
   --bad: #b71c1c;     /* 異常 */
-  --test: #d84315;    /* テスト中 */
+  --test: #c43c12;    /* テスト中（白い文字とのコントラスト比 5.2） */
   --idle: #3d4b53;    /* 待機 */
   --busy: #1554a8;    /* 接続中 */
   --safe-t: env(safe-area-inset-top, 0px);
@@ -118,6 +118,8 @@ button:disabled { opacity: 0.4; cursor: default; }
 .spare-row .qr { flex: none; width: 110px; }
 
 .sheet-actions { display: flex; flex-wrap: wrap; gap: 12px; margin-top: 20px; }
+
+.be-role { display: block; width: 100%; max-width: 230px; margin: 8px auto 0; font-size: 18px; }
 .sheet-note { font-size: 14px; color: #555; }
 
 @media print {
@@ -342,7 +344,7 @@ body.running { background: #000; overflow: hidden; }
 /* カメラの黒画面では下のボタンも暗くする */
 #bottombar.dim { background: transparent; }
 #bottombar.dim button { background: transparent; color: #777; border-color: #444; }
-#bottombar.dim #bar-id { color: #666; }
+#bottombar.dim #bar-id { color: #777; }
 
 /* 消灯防止用の無音動画（見えないように置く） */
 video.nosleep {

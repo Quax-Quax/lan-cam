@@ -18,6 +18,11 @@ const RETRY_AFTER_CLOSE_MS = 2000; // 受信側が、切断されてから hello
 const DEV = new URLSearchParams(location.search).has('test');
 const $ = (id) => document.getElementById(id);
 const r10 = (x) => Math.round(x / 10) * 10;
+// 文字が変わったときだけ書き換える（読み上げが続かないようにするため）
+function setText(id, text) {
+  const el = $(id);
+  if (el.textContent !== text) el.textContent = text;
+}
 const enc = new TextEncoder();
 
 // ---------------------------------------------------------------- 画面の振り分け
@@ -50,14 +55,19 @@ function showSetup() {
   const base = location.origin + location.pathname;
   const d = new Date();
   $('setup-date').textContent = d.getFullYear() + '年' + (d.getMonth() + 1) + '月' + d.getDate() + '日';
-  const kinds = [['send', '#send:'], ['recv', '#recv:'], ['any', '#']];
+  const kinds = [
+    ['send', '#send:', 'カメラにする端末用のQRコード'],
+    ['recv', '#recv:', 'モニターにする端末用のQRコード'],
+    ['any', '#', 'どちらの端末でも使えるQRコード'],
+  ];
+  let pass = null;
   async function render() {
-    const pass = newPassphrase();
+    pass = newPassphrase();
     kinds.forEach((k) => {
       const url = base + k[1] + pass;
       const urlEl = $('url-' + k[0]);
       if (urlEl) urlEl.textContent = url;
-      $('qr-' + k[0]).innerHTML = makeQr(url);
+      setQr($('qr-' + k[0]), url, k[2]);
     });
     $('setup-id').textContent = await passId(pass);
   }
@@ -65,14 +75,23 @@ function showSetup() {
     if (window.confirm('新しい合言葉にすると、前に印刷したQRコードは使えなくなります。作り直しますか？')) render();
   });
   $('btn-print').addEventListener('click', () => window.print());
+  // この端末を、表示中の合言葉でそのままカメラ・モニターにする
+  $('btn-be-send').addEventListener('click', () => { if (pass) location.hash = 'send:' + pass; });
+  $('btn-be-recv').addEventListener('click', () => { if (pass) location.hash = 'recv:' + pass; });
   render();
 }
 
-function makeQr(text) {
+// QRコードを描き、読み上げ用の名前を付ける。ライブラリの代替テキストは3つのQRコードで同じIDを使うので使わない
+function setQr(el, text, label) {
   const q = window.qrcode(0, 'M');
   q.addData(text);
   q.make();
-  return q.createSvgTag({ cellSize: 4, margin: 16, scalable: true });
+  el.innerHTML = q.createSvgTag({ cellSize: 4, margin: 16, scalable: true });
+  const svg = el.querySelector('svg');
+  if (svg) {
+    svg.setAttribute('role', 'img');
+    svg.setAttribute('aria-label', label);
+  }
 }
 
 // ---------------------------------------------------------------- 役割を選ぶ画面
@@ -225,7 +244,7 @@ const view = {
 
   action() {
     if (this.kicked) return { label: 'この端末をモニターにする', note: '' };
-    if (keepAwake.needsTap) return { label: '画面が消えないようにする', note: 'このiPad・iPhoneでは、最初に一度押す必要があります' };
+    if (keepAwake.needsTap) return { label: '画面が消えないようにする', note: 'この端末では、最初に一度押す必要があります' };
     if (this.needsPlay) return { label: '映像を再生する', note: '' };
     return null;
   },
@@ -235,16 +254,26 @@ const view = {
     const now = Date.now();
     const isCam = this.role === 'send';
     const connected = this.phase === 'connected';
-    const calm = connected && b.tone === 'ok' && !shared.test && !this.detailsOpen && now >= this.expandUntil;
+    // 正常が5秒続いたら静かな表示にする。注意や異常から戻ったときも、そこから数え直す
+    if (connected && b.tone === 'ok') {
+      if (!this.okSince) {
+        this.okSince = now;
+        setTimeout(() => this.update(), EXPAND_MS + 50);
+      }
+    } else {
+      this.okSince = 0;
+    }
+    const okLong = !!this.okSince && now - this.okSince >= EXPAND_MS;
+    const calm = connected && b.tone === 'ok' && okLong && !shared.test && !this.detailsOpen && now >= this.expandUntil;
     const camIdle = isCam && calm && !this.previewOn;
     const compact = !isCam && calm;
 
     const bar = $('bar');
     bar.className = 'tone-' + b.tone + (compact ? ' compact' : '') + (camIdle ? ' dim' : '');
-    $('bar-role').textContent = isCam ? 'カメラ' : 'モニター';
-    $('bar-icon').textContent = b.icon;
-    $('bar-title').textContent = b.title;
-    $('bar-sub').textContent = b.sub;
+    setText('bar-role', isCam ? 'カメラ' : 'モニター');
+    setText('bar-icon', b.icon);
+    setText('bar-title', b.title);
+    setText('bar-sub', b.sub);
 
     $('testband').classList.toggle('hidden', !shared.test);
     $('idle').classList.toggle('hidden', !camIdle);
@@ -255,32 +284,31 @@ const view = {
     if (shared.test) {
       const rx = shared.recv;
       const lat = rx && rx.latency != null ? rx.latency : null;
-      $('tc-value').textContent = lat != null ? lat + ' ms' : '計測中…';
-      const v = $('tc-verdict');
-      v.textContent = lat == null ? '' : (lat < LIMIT.latencyMs ? '合格' : '不合格') + '（基準 1秒未満）';
-      v.className = lat == null ? '' : lat < LIMIT.latencyMs ? 'pass' : 'fail';
-      if (isCam) $('tc-note').textContent = 'モニターで計測した値です';
+      setText('tc-value', lat != null ? lat + ' ms' : '計測中…');
+      setText('tc-verdict', lat == null ? '' : (lat < LIMIT.latencyMs ? '合格' : '不合格') + '（基準 1秒未満）');
+      $('tc-verdict').className = lat == null ? '' : lat < LIMIT.latencyMs ? 'pass' : 'fail';
+      if (isCam) setText('tc-note', 'モニターで計測した値です');
     }
 
     // 中央のボタン
     const a = this.action();
     $('action').classList.toggle('hidden', !a);
     if (a) {
-      $('action-btn').textContent = a.label;
-      $('action-note').textContent = a.note;
+      setText('action-btn', a.label);
+      setText('action-note', a.note);
     }
 
     // 下のボタン
     const t = $('btn-test');
     t.disabled = !this.testReady;
-    t.textContent = shared.test ? 'テスト終了' : 'テスト';
+    setText('btn-test', shared.test ? 'テスト終了' : 'テスト');
     t.classList.toggle('on', shared.test);
     $('btn-details').setAttribute('aria-pressed', this.detailsOpen ? 'true' : 'false');
-    $('bar-id-val').textContent = this.id;
+    setText('bar-id-val', this.id);
 
     // 詳細
     $('details').classList.toggle('hidden', !this.detailsOpen);
-    if (this.detailsOpen) $('details').textContent = this.detailsText();
+    if (this.detailsOpen) setText('details', this.detailsText());
   },
 
   detailsText() {
