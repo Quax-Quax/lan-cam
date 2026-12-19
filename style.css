@@ -340,6 +340,20 @@ body.running { background: #000; overflow: hidden; }
 #bar-id { display: flex; flex-direction: column; align-items: center; color: #ccc; white-space: nowrap; min-width: 0; line-height: 1.2; }
 #bar-id small { font-size: 12px; }
 #bar-id strong { font-size: 18px; }
+.bar-right { display: flex; gap: 8px; flex: none; }
+
+/* スマホの幅では、4つの要素が1行に収まるようボタンを詰める */
+@media (max-width: 480px) {
+  #bottombar { gap: 8px; }
+  #bottombar button { min-width: 0; padding: 0 12px; }
+}
+
+/* モニターの映像の回転（docs/DESIGN.md「画面下のボタン」）。
+   90°と270°の幅と高さは、画面の大きさから app.js が入れる */
+#remote.rot-90, #remote.rot-180, #remote.rot-270 { top: 50%; left: 50%; }
+#remote.rot-90 { transform: translate(-50%, -50%) rotate(90deg); }
+#remote.rot-180 { transform: translate(-50%, -50%) rotate(180deg); }
+#remote.rot-270 { transform: translate(-50%, -50%) rotate(270deg); }
 
 /* カメラの黒画面では下のボタンも暗くする */
 #bottombar.dim { background: transparent; }

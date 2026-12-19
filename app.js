@@ -329,6 +329,7 @@ const view = {
     const j = judge();
     lines.push('判定：' + ['正常', '注意', '異常'][j.level] + (j.reasons.length ? '（' + j.reasons.map((r) => r.text).join('、') + '）' : ''));
     if (d.awake) lines.push(d.awake);
+    if (d.rotate) lines.push(d.rotate);
     return lines.join('\n');
   },
 };
@@ -1076,6 +1077,42 @@ async function runSender(pass) {
 
 // ---------------------------------------------------------------- モニター（受信側）
 
+// 映像の表示だけを時計回りに90°ずつ回す。カメラの端末の向きのロックに関わらず、モニター側で向きを直すため。
+// 送る映像は回さないので、カメラの負荷もテストの遅延の読み取りも変わらない（docs/DESIGN.md「画面下のボタン」）
+const ROTATE_KEY = 'lancam-rotate';
+
+function setupRotation(video) {
+  const btn = $('btn-rotate');
+  const stage = $('stage');
+  let deg = 0;
+  try { deg = Number(localStorage.getItem(ROTATE_KEY)) || 0; } catch (e) { /* 保存できない端末では0°から */ }
+  if ([0, 90, 180, 270].indexOf(deg) < 0) deg = 0;
+
+  function apply() {
+    video.classList.remove('rot-90', 'rot-180', 'rot-270');
+    if (deg) video.classList.add('rot-' + deg);
+    // 90°と270°では、幅と高さを入れ替えて画面いっぱいに収める
+    const sideways = deg === 90 || deg === 270;
+    video.style.width = sideways ? stage.clientHeight + 'px' : '';
+    video.style.height = sideways ? stage.clientWidth + 'px' : '';
+    setText('btn-rotate', '回転 ' + deg + '°');
+    view.detail('rotate', '映像の回転：' + deg + '°（この端末に保存）');
+  }
+
+  btn.classList.remove('hidden');
+  btn.addEventListener('click', (e) => {
+    e.stopPropagation();
+    keepAwake.onTap();
+    deg = (deg + 90) % 360;
+    try { localStorage.setItem(ROTATE_KEY, String(deg)); } catch (x) { /* 保存できなくても表示は回す */ }
+    apply();
+    view.update();
+  });
+  window.addEventListener('resize', apply);
+  window.addEventListener('orientationchange', () => setTimeout(apply, 300));
+  apply();
+}
+
 async function runReceiver(pass) {
   if (!startStage('recv', pass)) return;
   $('preview').classList.add('hidden');
@@ -1099,6 +1136,7 @@ async function runReceiver(pass) {
   const readBar = makeBarReader(video);
 
   keepAwake.enable();
+  setupRotation(video);
 
   const signal = new Signal(pass, onSignal, (up, total) => {
     view.netUp = up;
